@@ -1,0 +1,61 @@
+psql:10_test_cases.sql:46: NOTICE:  PASS | TC-01 | Positive | Employee reserves named staff slot B1-003 09:00-17:00
+
+psql:10_test_cases.sql:54: NOTICE:  PASS | TC-02 | Positive | Dynamic allocation gives the employee's car a CAR/SUV slot
+
+psql:10_test_cases.sql:56: NOTICE:  PASS | TC-03 | Positive | Dynamic allocation gives a student's two-wheeler a TWO_WHEELER slot
+
+psql:10_test_cases.sql:58: NOTICE:  PASS | TC-04 | Positive | EV car with EV preference is allocated a charging (EV) slot
+
+psql:10_test_cases.sql:60: NOTICE:  PASS | TC-05 | Positive | Gate entry 5 minutes after start uses the reservation (status -> ACTIVE)
+
+psql:10_test_cases.sql:71: NOTICE:  PASS | TC-06 | Positive | On-time exit: entry closed, reservation COMPLETED, no violation, staff fee 0
+
+psql:10_test_cases.sql:73: NOTICE:  PASS | TC-07 | Positive | Availability view accounts for every slot exactly once
+
+psql:10_test_cases.sql:77: NOTICE:  PASS | TC-08 | Negative | Overlapping request for B1-003 is rejected (RESERVATION_CONFLICT) → rejected: RESERVATION_CONFLICT: slot B1-003 is taken between 2026-12-16 16:00:00 and 2026-
+
+psql:10_test_cases.sql:79: NOTICE:  PASS | TC-09 | Negative | A student may not reserve a slot in the staff zone → rejected: User type STUDENT may not park in zone of slot B1-015
+
+psql:10_test_cases.sql:81: NOTICE:  PASS | TC-10 | Negative | A two-wheeler cannot take a CAR slot → rejected: Slot STU-030 (CAR) is not suitable for TWO_WHEELER AP32S6617
+
+psql:10_test_cases.sql:83: NOTICE:  PASS | TC-11 | Negative | A DISABLED bay needs a disabled badge → rejected: Slot STU-040 (DISABLED) is not suitable for CAR KA13VX1426
+
+psql:10_test_cases.sql:85: NOTICE:  PASS | TC-12 | Negative | A blocked user (3+ unpaid violations) cannot get a slot → rejected: USER_BLOCKED: S0058 has unpaid violations
+
+psql:10_test_cases.sql:87: NOTICE:  PASS | TC-13 | Negative | Visitor vehicle without a valid pass is denied at the gate → rejected: ACCESS_DENIED: no valid pass for visitor vehicle KA43T3665
+
+psql:10_test_cases.sql:89: NOTICE:  PASS | TC-14 | Negative | Exit for a vehicle that is not inside is rejected → rejected: Vehicle TN03A8262 is not inside
+
+psql:10_test_cases.sql:91: NOTICE:  PASS | TC-15 | Negative | Reservation starting in the past is rejected → rejected: Reservation cannot start in the past
+
+psql:10_test_cases.sql:93: NOTICE:  PASS | TC-16 | Negative | A member cannot reserve with someone else's vehicle → rejected: Vehicle TN03A8262 is not registered to E0093
+
+psql:10_test_cases.sql:97: NOTICE:  PASS | TC-17 | Integrity | Vehicle owned by a user AND a visitor violates CHECK (union type) → rejected: new row for relation "vehicle" violates check constraint "chk_vehicle_owner"
+
+psql:10_test_cases.sql:99: NOTICE:  PASS | TC-18 | Integrity | Malformed registration number violates CHECK → rejected: new row for relation "vehicle" violates check constraint "vehicle_reg_no_check"
+
+psql:10_test_cases.sql:101: NOTICE:  PASS | TC-19 | Integrity | EV slot without a charger violates CHECK → rejected: new row for relation "parking_slot" violates check constraint "chk_ev_has_charge
+
+psql:10_test_cases.sql:104: NOTICE:  PASS | TC-20 | Integrity | Payment pointing to both an exit and a violation violates CHECK → rejected: new row for relation "payment" violates check constraint "chk_payment_for"
+
+psql:10_test_cases.sql:106: NOTICE:  PASS | TC-21 | Integrity | Reservation longer than 14 hours violates CHECK → rejected: new row for relation "reservation" violates check constraint "chk_res_interval"
+
+psql:10_test_cases.sql:110: NOTICE:  PASS | TC-22 | Integrity | Two open entries in one slot violate the partial UNIQUE index uq_slot_occupied → rejected: duplicate key value violates unique constraint "uq_slot_occupied"
+
+psql:10_test_cases.sql:112: NOTICE:  PASS | TC-23 | Integrity | Duplicate slot code violates UNIQUE → rejected: duplicate key value violates unique constraint "parking_slot_slot_code_key"
+
+psql:10_test_cases.sql:126: NOTICE:  PASS | TC-24 | Transaction | Exit 1 h 45 min after the reservation end auto-creates an OVERSTAY fine of Rs 200 (trigger)
+
+psql:10_test_cases.sql:141: NOTICE:  PASS | TC-25 | Transaction | 3 unpaid violations block the owner; paying one unblocks (two triggers)
+
+psql:10_test_cases.sql:157: NOTICE:  PASS | TC-26 | Transaction | Failed double entry rolls back the whole block – no half-recorded entry
+
+psql:10_test_cases.sql:165: NOTICE:  PASS | TC-27 | Transaction | Cursor job releases every BOOKED reservation 30 min past its start
+
+psql:10_test_cases.sql:192: NOTICE:     session 1 got B1-001, session 2 got B1-002 (without waiting)
+psql:10_test_cases.sql:192: NOTICE:  PASS | TC-28 | Concurrency | Concurrent dynamic allocation: 2nd session immediately gets a DIFFERENT slot (SKIP LOCKED)
+
+psql:10_test_cases.sql:209: NOTICE:  PASS | TC-29 | Concurrency | Reserving named slot B1-003 from a 2nd session waits on our row lock (lock timeout)
+
+psql:10_test_cases.sql:214: NOTICE:  PASS | TC-30 | Concurrency | No slot has two overlapping live reservations anywhere
+

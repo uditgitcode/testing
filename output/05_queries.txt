@@ -1,0 +1,384 @@
+Pager usage is off.
+Null display is "—".
+== Q1  CURRENTLY AVAILABLE slots by zone (view)
+SELECT zone_code, SUM(free_now) AS free, SUM(reserved_next_hour) AS reserved_next_hour, SUM(occupied) AS occupied, SUM(total) AS total
+FROM v_current_availability GROUP BY zone_code ORDER BY zone_code;
+ zone_code | free | reserved_next_hour | occupied | total 
+-----------+------+--------------------+----------+-------
+ Z-EV      |   10 |                  0 |        0 |    10
+ Z-GEN     |   22 |                  0 |        2 |    25
+ Z-RES     |   20 |                  0 |        4 |    24
+ Z-STF     |   31 |                  0 |        4 |    35
+ Z-STU     |   36 |                  0 |        4 |    40
+ Z-VIS     |   18 |                  0 |        0 |    18
+(6 rows)
+
+== Q2  AVERAGE PARKING DURATION by parker type and zone (minutes) – last 28 days
+SELECT parker_type, zone_code, count(*) AS sessions, ROUND(AVG(minutes)) AS avg_minutes,
+       percentile_cont(0.5) WITHIN GROUP (ORDER BY minutes) AS median_minutes
+FROM v_parking_sessions WHERE entry_ts >= CURRENT_DATE - 28 GROUP BY parker_type, zone_code ORDER BY parker_type, zone_code;
+ parker_type | zone_code | sessions | avg_minutes | median_minutes 
+-------------+-----------+----------+-------------+----------------
+ ADMIN       | Z-GEN     |        8 |         506 |          474.5
+ ADMIN       | Z-STF     |        7 |         459 |            446
+ EMPLOYEE    | Z-EV      |        2 |         452 |            452
+ EMPLOYEE    | Z-GEN     |      115 |         448 |            474
+ EMPLOYEE    | Z-STF     |      187 |         455 |            478
+ FACULTY     | Z-GEN     |       15 |         437 |            458
+ FACULTY     | Z-STF     |       35 |         466 |            482
+ RESIDENT    | Z-EV      |        2 |         187 |          186.5
+ RESIDENT    | Z-GEN     |       48 |         223 |            182
+ RESIDENT    | Z-RES     |       74 |         195 |            178
+ SECURITY    | Z-GEN     |       12 |         483 |            482
+ SECURITY    | Z-STF     |       23 |         485 |            495
+ STUDENT     | Z-EV      |        3 |         218 |            301
+ STUDENT     | Z-GEN     |      157 |         170 |            166
+ STUDENT     | Z-STU     |      534 |         176 |            173
+ VISITOR     | Z-GEN     |       10 |         228 |            198
+ VISITOR     | Z-VIS     |       39 |         219 |            197
+(17 rows)
+
+== Q3  RANK zones by utilisation = occupied slot-minutes / available slot-minutes (06:00-23:00, last 14 days)
+WITH occ AS (
+  SELECT z.zone_code, SUM(EXTRACT(EPOCH FROM LEAST(x.exit_ts, CURRENT_DATE::timestamp) - GREATEST(e.entry_ts, (CURRENT_DATE - 14)::timestamp)) / 60) AS used_min
+  FROM entry_log e JOIN exit_log x USING (entry_id) JOIN parking_slot s USING (slot_id) JOIN parking_zone z USING (zone_id)
+  WHERE x.exit_ts > CURRENT_DATE - 14 AND e.entry_ts < CURRENT_DATE GROUP BY z.zone_code),
+cap AS (SELECT z.zone_code, count(*) * 14 * 17 * 60 AS cap_min FROM parking_slot s JOIN parking_zone z USING (zone_id) WHERE s.status = 'ACTIVE' GROUP BY 1)
+SELECT zone_code, ROUND(100.0 * used_min / cap_min, 1) AS utilisation_pct,
+       RANK() OVER (ORDER BY used_min / cap_min DESC) AS rnk
+FROM occ JOIN cap USING (zone_code) ORDER BY rnk;
+ zone_code | utilisation_pct | rnk 
+-----------+-----------------+-----
+ Z-GEN     |            15.8 |   1
+ Z-STF     |            11.3 |   2
+ Z-STU     |             8.4 |   3
+ Z-RES     |             2.4 |   4
+ Z-VIS     |             1.8 |   5
+ Z-EV      |             0.8 |   6
+(6 rows)
+
+== Q4  CTE: HOURLY DEMAND – average number of cars inside at each hour (last 14 days) and the PEAK hour
+WITH hours AS (SELECT d::date AS day, h FROM generate_series(CURRENT_DATE - 14, CURRENT_DATE - 1, INTERVAL '1 day') d, generate_series(6, 22) h),
+inside AS (
+  SELECT h.h, h.day, c.cars
+  FROM hours h CROSS JOIN LATERAL (
+       SELECT count(*) AS cars FROM entry_log e LEFT JOIN exit_log x USING (entry_id)
+       WHERE e.entry_ts <= h.day + make_time(h.h, 30, 0) AND COALESCE(x.exit_ts, 'infinity') > h.day + make_time(h.h, 30, 0)) c)
+SELECT h AS hour_of_day, ROUND(AVG(cars), 1) AS avg_cars_inside, RANK() OVER (ORDER BY AVG(cars) DESC) AS peak_rank
+FROM inside GROUP BY h ORDER BY h;
+ hour_of_day | avg_cars_inside | peak_rank 
+-------------+-----------------+-----------
+           6 |             0.0 |        17
+           7 |             0.9 |        16
+           8 |             7.7 |        11
+           9 |            18.6 |         8
+          10 |            21.7 |         2
+          11 |            24.5 |         1
+          12 |            21.7 |         2
+          13 |            19.4 |         6
+          14 |            21.5 |         4
+          15 |            19.4 |         7
+          16 |            19.7 |         5
+          17 |            13.3 |         9
+          18 |             8.2 |        10
+          19 |             5.1 |        12
+          20 |             4.5 |        13
+          21 |             3.2 |        14
+          22 |             1.3 |        15
+(17 rows)
+
+== Q5  REPEATED VIOLATORS: vehicles with >= 3 violations (correlated subquery for the most recent one)
+SELECT v.reg_no, COALESCE(u.member_id, 'VISITOR') AS owner, count(*) AS violations, SUM(vi.fine) AS total_fines,
+       count(*) FILTER (WHERE vi.status = 'UNPAID') AS unpaid,
+       (SELECT vi2.violation_type FROM violation vi2 WHERE vi2.vehicle_id = v.vehicle_id ORDER BY vi2.detected_at DESC LIMIT 1) AS latest_type
+FROM violation vi JOIN vehicle v USING (vehicle_id) LEFT JOIN app_user u ON u.user_id = v.owner_user_id
+GROUP BY v.vehicle_id, v.reg_no, u.member_id HAVING count(*) >= 3 ORDER BY violations DESC;
+   reg_no   | owner | violations | total_fines | unpaid |   latest_type   
+------------+-------+------------+-------------+--------+-----------------
+ KA40U0288  | S0058 |          5 |     3550.00 |      5 | OVERSTAY
+ AP38JY5328 | E0130 |          5 |     2000.00 |      5 | DOUBLE_PARKING
+ AP38KC8491 | R0133 |          4 |     1000.00 |      4 | OVERSTAY
+ MH59M9994  | S0060 |          4 |     1150.00 |      3 | OVERSTAY
+ KA39T7842  | E0107 |          4 |     2700.00 |      4 | OVERSTAY
+ KA29AN0997 | G0158 |          4 |     1300.00 |      1 | OVERSTAY
+ KA49W8100  | E0119 |          4 |     2600.00 |      4 | DISABLED_MISUSE
+ KA37Y5484  | E0128 |          3 |      500.00 |      1 | OVERSTAY
+ MH40VE0881 | S0023 |          3 |      800.00 |      0 | DOUBLE_PARKING
+ KA39VK0169 | S0020 |          3 |      600.00 |      0 | OVERSTAY
+ KA57YE3496 | R0140 |          3 |     1750.00 |      3 | DOUBLE_PARKING
+ KA25J8333  | G0155 |          3 |      600.00 |      0 | OVERSTAY
+ AP46F7493  | F0146 |          3 |     1150.00 |      2 | OVERSTAY
+ KA29SM7365 | S0004 |          3 |      800.00 |      1 | OVERSTAY
+ AP42VZ7086 | S0084 |          3 |      600.00 |      2 | OVERSTAY
+ MH29Z4720  | S0067 |          3 |      500.00 |      1 | OVERSTAY
+(16 rows)
+
+== Q6  Users who RESERVE BUT DO NOT ENTER (no-shows, last 28 days)
+SELECT u.member_id, u.full_name, u.user_type, count(*) AS reservations,
+       count(*) FILTER (WHERE e.entry_id IS NULL AND r.status IN ('NO_SHOW','BOOKED') AND r.start_ts < localtimestamp) AS not_used,
+       ROUND(100.0 * count(*) FILTER (WHERE e.entry_id IS NULL AND r.status IN ('NO_SHOW','BOOKED') AND r.start_ts < localtimestamp) / count(*), 0) AS no_show_pct
+FROM reservation r JOIN app_user u USING (user_id) LEFT JOIN entry_log e ON e.reservation_id = r.reservation_id
+WHERE r.start_ts >= CURRENT_DATE - 28 AND r.status <> 'CANCELLED'
+GROUP BY u.member_id, u.full_name, u.user_type HAVING count(*) FILTER (WHERE e.entry_id IS NULL AND r.status IN ('NO_SHOW','BOOKED') AND r.start_ts < localtimestamp) >= 2
+ORDER BY not_used DESC LIMIT 15;
+ member_id |   full_name    | user_type | reservations | not_used | no_show_pct 
+-----------+----------------+-----------+--------------+----------+-------------
+ E0091     | Arjun Bhat     | EMPLOYEE  |           14 |        4 |          29
+ E0101     | Riya Singh     | EMPLOYEE  |           12 |        3 |          25
+ R0139     | Imran Bhat     | RESIDENT  |           12 |        3 |          25
+ S0028     | Kavya Desai    | STUDENT   |           14 |        3 |          21
+ S0008     | Karan Malhotra | STUDENT   |           13 |        2 |          15
+ S0068     | Nidhi Desai    | STUDENT   |           12 |        2 |          17
+ S0004     | Tanvi Agarwal  | STUDENT   |           11 |        2 |          18
+ E0116     | Diya Iyer      | EMPLOYEE  |           12 |        2 |          17
+ S0020     | Laksh Malhotra | STUDENT   |           15 |        2 |          13
+ E0125     | Kiara Rao      | EMPLOYEE  |            8 |        2 |          25
+ S0025     | Rohan Mehta    | STUDENT   |            5 |        2 |          40
+ E0126     | Imran Desai    | EMPLOYEE  |           14 |        2 |          14
+ S0021     | Rahul Joshi    | STUDENT   |           10 |        2 |          20
+ R0131     | Karan Bhat     | RESIDENT  |           12 |        2 |          17
+ R0133     | Rahul Pillai   | RESIDENT  |           14 |        2 |          14
+(15 rows)
+
+== Q7  CTE: arrivals per hour of day, weekday vs weekend
+WITH arr AS (SELECT EXTRACT(HOUR FROM entry_ts)::int AS hr, EXTRACT(ISODOW FROM entry_ts) IN (6, 7) AS weekend FROM entry_log)
+SELECT hr, count(*) FILTER (WHERE NOT weekend) AS weekday_arrivals, count(*) FILTER (WHERE weekend) AS weekend_arrivals
+FROM arr GROUP BY hr ORDER BY hr;
+ hr | weekday_arrivals | weekend_arrivals 
+----+------------------+------------------
+  0 |                5 |                0
+  1 |                4 |                0
+  6 |                3 |                2
+  7 |               69 |               21
+  8 |              164 |               67
+  9 |              188 |               65
+ 10 |               81 |               45
+ 11 |               82 |               34
+ 12 |                8 |                9
+ 13 |               41 |               14
+ 14 |               79 |               24
+ 15 |               46 |               22
+ 16 |               73 |               31
+ 17 |               19 |                4
+ 18 |               18 |                8
+ 19 |               21 |                8
+ 20 |               18 |                7
+ 22 |                2 |                0
+ 23 |                3 |                0
+(19 rows)
+
+== Q8  SELF-JOIN: tight turnovers – next car entered the same slot < 10 minutes after the previous one left
+SELECT s.slot_code, x1.exit_ts AS previous_left, e2.entry_ts AS next_entered, e2.entry_ts - x1.exit_ts AS gap
+FROM entry_log e1 JOIN exit_log x1 ON x1.entry_id = e1.entry_id
+JOIN entry_log e2 ON e2.slot_id = e1.slot_id AND e2.entry_ts >= x1.exit_ts AND e2.entry_ts < x1.exit_ts + INTERVAL '10 minutes'
+JOIN parking_slot s ON s.slot_id = e1.slot_id ORDER BY gap LIMIT 10;
+ slot_code |    previous_left    |    next_entered     |   gap    
+-----------+---------------------+---------------------+----------
+ STU-018   | 2026-11-14 16:10:00 | 2026-11-14 16:12:00 | 00:02:00
+ P2-008    | 2026-11-21 15:48:00 | 2026-11-21 15:55:00 | 00:07:00
+(2 rows)
+
+== Q9  SET OPERATIONS
+   a) users who parked in the EV bay AND elsewhere (INTERSECT)
+SELECT u.member_id FROM entry_log e JOIN vehicle v USING (vehicle_id) JOIN app_user u ON u.user_id = v.owner_user_id JOIN parking_slot s USING (slot_id) JOIN parking_zone z USING (zone_id) WHERE z.zone_code = 'Z-EV'
+INTERSECT
+SELECT u.member_id FROM entry_log e JOIN vehicle v USING (vehicle_id) JOIN app_user u ON u.user_id = v.owner_user_id JOIN parking_slot s USING (slot_id) JOIN parking_zone z USING (zone_id) WHERE z.zone_code <> 'Z-EV'
+ORDER BY 1;
+ member_id 
+-----------
+ E0120
+ E0127
+ R0136
+ R0140
+ S0049
+(5 rows)
+
+   b) registered users who NEVER parked (EXCEPT)
+SELECT count(*) AS never_parked FROM (SELECT member_id FROM app_user EXCEPT
+  SELECT u.member_id FROM entry_log e JOIN vehicle v USING (vehicle_id) JOIN app_user u ON u.user_id = v.owner_user_id) x;
+ never_parked 
+--------------
+            0
+(1 row)
+
+   c) every vehicle seen at the gates this week – registered and visitors (UNION)
+SELECT 'REGISTERED' AS kind, count(DISTINCT e.vehicle_id) FROM entry_log e JOIN vehicle v USING (vehicle_id) WHERE v.owner_user_id IS NOT NULL AND e.entry_ts >= CURRENT_DATE - 7
+UNION ALL
+SELECT 'VISITOR', count(DISTINCT e.vehicle_id) FROM entry_log e JOIN vehicle v USING (vehicle_id) WHERE v.visitor_id IS NOT NULL AND e.entry_ts >= CURRENT_DATE - 7;
+    kind    | count 
+------------+-------
+ REGISTERED |   148
+ VISITOR    |    11
+(2 rows)
+
+== Q10 FULL OUTER JOIN: completed reservations vs entries (expect only walk-in/visitor rows on the right side)
+SELECT CASE WHEN r.reservation_id IS NULL THEN 'entry without reservation (visitor pass)' ELSE 'completed reservation without entry' END AS kind, count(*)
+FROM (SELECT * FROM reservation WHERE status = 'COMPLETED') r FULL OUTER JOIN entry_log e ON e.reservation_id = r.reservation_id
+WHERE r.reservation_id IS NULL OR e.entry_id IS NULL GROUP BY 1;
+                   kind                   | count 
+------------------------------------------+-------
+ entry without reservation (visitor pass) |    63
+(1 row)
+
+== Q11 CROSS JOIN heat-map: arrivals per zone x 3-hour band
+SELECT z.zone_code, b.band, count(e.entry_id) AS arrivals
+FROM parking_zone z CROSS JOIN (VALUES ('06-09',6,9),('09-12',9,12),('12-15',12,15),('15-18',15,18),('18-23',18,23)) b(band, h1, h2)
+LEFT JOIN parking_slot s ON s.zone_id = z.zone_id
+LEFT JOIN entry_log e ON e.slot_id = s.slot_id AND EXTRACT(HOUR FROM e.entry_ts) >= b.h1 AND EXTRACT(HOUR FROM e.entry_ts) < b.h2
+GROUP BY z.zone_code, b.band ORDER BY z.zone_code, b.band;
+ zone_code | band  | arrivals 
+-----------+-------+----------
+ Z-EV      | 06-09 |        2
+ Z-EV      | 09-12 |        2
+ Z-EV      | 12-15 |        0
+ Z-EV      | 15-18 |        1
+ Z-EV      | 18-23 |        2
+ Z-GEN     | 06-09 |      109
+ Z-GEN     | 09-12 |      137
+ Z-GEN     | 12-15 |       41
+ Z-GEN     | 15-18 |       48
+ Z-GEN     | 18-23 |       30
+ Z-RES     | 06-09 |       13
+ Z-RES     | 09-12 |        4
+ Z-RES     | 12-15 |        3
+ Z-RES     | 15-18 |        6
+ Z-RES     | 18-23 |       49
+ Z-STF     | 06-09 |       97
+ Z-STF     | 09-12 |      142
+ Z-STF     | 12-15 |        7
+ Z-STF     | 15-18 |        6
+ Z-STF     | 18-23 |        1
+ Z-STU     | 06-09 |      105
+ Z-STU     | 09-12 |      189
+ Z-STU     | 12-15 |      113
+ Z-STU     | 15-18 |      127
+ Z-STU     | 18-23 |        0
+ Z-VIS     | 06-09 |        0
+ Z-VIS     | 09-12 |       21
+ Z-VIS     | 12-15 |       11
+ Z-VIS     | 15-18 |        7
+ Z-VIS     | 18-23 |        0
+(30 rows)
+
+== Q12 Revenue with ROLLUP: parking fees and penalty payments by week
+SELECT COALESCE(to_char(date_trunc('week', paid_at), 'YYYY-MM-DD'), 'TOTAL') AS week,
+       COALESCE(CASE WHEN exit_id IS NOT NULL THEN 'PARKING FEE' ELSE 'PENALTY' END, 'ALL') AS source, SUM(amount) AS amount
+FROM payment GROUP BY ROLLUP (date_trunc('week', paid_at), CASE WHEN exit_id IS NOT NULL THEN 'PARKING FEE' ELSE 'PENALTY' END)
+ORDER BY date_trunc('week', paid_at) NULLS LAST, 2;
+    week    |   source    |  amount  
+------------+-------------+----------
+ 2026-11-02 | ALL         |  6460.00
+ 2026-11-02 | PARKING FEE |   860.00
+ 2026-11-02 | PENALTY     |  5600.00
+ 2026-11-09 | ALL         |  8010.00
+ 2026-11-09 | PARKING FEE |  1510.00
+ 2026-11-09 | PENALTY     |  6500.00
+ 2026-11-16 | ALL         |  7740.00
+ 2026-11-16 | PARKING FEE |  1940.00
+ 2026-11-16 | PENALTY     |  5800.00
+ 2026-11-23 | ALL         |  9780.00
+ 2026-11-23 | PARKING FEE |  1130.00
+ 2026-11-23 | PENALTY     |  8650.00
+ 2026-11-30 | ALL         |   240.00
+ 2026-11-30 | PARKING FEE |   240.00
+ TOTAL      | ALL         | 32230.00
+(15 rows)
+
+== Q13 Window: visit frequency – average days between visits per vehicle (LAG) and frequency quartile (NTILE)
+WITH visits AS (
+  SELECT vehicle_id, entry_ts::date AS d, LAG(entry_ts::date) OVER (PARTITION BY vehicle_id ORDER BY entry_ts) AS prev_d FROM entry_log),
+per AS (SELECT vehicle_id, count(*) AS visits, ROUND(AVG(d - prev_d), 1) AS avg_gap_days FROM visits GROUP BY vehicle_id)
+SELECT v.reg_no, p.visits, p.avg_gap_days, NTILE(4) OVER (ORDER BY p.visits DESC) AS frequency_quartile
+FROM per p JOIN vehicle v USING (vehicle_id) ORDER BY p.visits DESC LIMIT 12;
+   reg_no   | visits | avg_gap_days | frequency_quartile 
+------------+--------+--------------+--------------------
+ TN39W2006  |     17 |          1.6 |                  1
+ MH59M9994  |     16 |          1.8 |                  1
+ KA32A1694  |     12 |          1.5 |                  1
+ TN55RW9232 |     12 |          2.0 |                  1
+ AP42VZ7086 |     12 |          2.3 |                  1
+ KA03XX1897 |     12 |          2.3 |                  1
+ MH33KF0721 |     11 |          2.4 |                  1
+ KA18DH2987 |     11 |          2.7 |                  1
+ KA02A9277  |     11 |          2.3 |                  1
+ TN41RE7252 |     11 |          2.5 |                  1
+ KA39VK0169 |     11 |          2.2 |                  1
+ MH42YN9528 |     11 |          2.7 |                  1
+(12 rows)
+
+== Q14 Overstay severity per zone (minutes late; percentiles)
+SELECT z.zone_code, count(*) AS overstays,
+       percentile_cont(0.5) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM x.exit_ts - r.end_ts) / 60) AS median_min_late,
+       MAX(ROUND(EXTRACT(EPOCH FROM x.exit_ts - r.end_ts) / 60)) AS worst_min_late
+FROM violation vi JOIN entry_log e ON e.entry_id = vi.entry_id JOIN exit_log x ON x.entry_id = e.entry_id
+JOIN reservation r ON r.reservation_id = e.reservation_id JOIN parking_slot s ON s.slot_id = e.slot_id JOIN parking_zone z USING (zone_id)
+WHERE vi.violation_type = 'OVERSTAY' GROUP BY z.zone_code ORDER BY overstays DESC;
+ zone_code | overstays | median_min_late | worst_min_late 
+-----------+-----------+-----------------+----------------
+ Z-STU     |        48 |              93 |            149
+ Z-STF     |        30 |            98.5 |            143
+ Z-GEN     |        26 |              99 |            145
+ Z-RES     |         9 |              54 |            119
+ Z-EV      |         1 |              74 |             74
+(5 rows)
+
+== Q15 RECURSIVE CTE: hour-by-hour count of FREE staff slots tomorrow (for the booking page)
+WITH RECURSIVE hrs(h) AS (SELECT 7 UNION ALL SELECT h + 1 FROM hrs WHERE h < 20)
+SELECT h AS hour, count(*) FILTER (WHERE fn_slot_free(s.slot_id, (CURRENT_DATE + 1) + make_time(h, 0, 0), (CURRENT_DATE + 1) + make_time(h + 1, 0, 0))) AS free_staff_slots
+FROM hrs CROSS JOIN parking_slot s JOIN parking_zone z USING (zone_id)
+WHERE z.zone_code = 'Z-STF' AND s.status = 'ACTIVE' GROUP BY h ORDER BY h;
+ hour | free_staff_slots 
+------+------------------
+    7 |               31
+    8 |               29
+    9 |               27
+   10 |               26
+   11 |               26
+   12 |               26
+   13 |               26
+   14 |               26
+   15 |               26
+   16 |               27
+   17 |               29
+   18 |               31
+   19 |               31
+   20 |               31
+(14 rows)
+
+== Q16 Index demo: overlap check on 200 000 synthetic reservations (EXPLAIN ANALYZE before/after)
+BEGIN;
+BEGIN
+CREATE TEMP TABLE perf_res AS
+SELECT g AS id, (g % 300) + 1 AS slot_id, CURRENT_DATE - 300 + (g / 300) * INTERVAL '10 hours' AS start_ts,
+       CURRENT_DATE - 300 + (g / 300) * INTERVAL '10 hours' + INTERVAL '4 hours' AS end_ts FROM generate_series(1, 200000) g;
+SELECT 200000
+ANALYZE perf_res;
+ANALYZE
+EXPLAIN ANALYZE SELECT count(*) FROM perf_res WHERE slot_id = 42 AND start_ts < CURRENT_DATE + TIME '12:00' AND CURRENT_DATE + TIME '09:00' < end_ts;
+                                                                                QUERY PLAN                                                                                
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Aggregate  (cost=6780.00..6780.01 rows=1 width=8) (actual time=13.338..13.339 rows=1 loops=1)
+   ->  Seq Scan on perf_res  (cost=0.00..6780.00 rows=1 width=0) (actual time=13.334..13.335 rows=0 loops=1)
+         Filter: ((slot_id = 42) AND (start_ts < (CURRENT_DATE + '12:00:00'::time without time zone)) AND ((CURRENT_DATE + '09:00:00'::time without time zone) < end_ts))
+         Rows Removed by Filter: 200000
+ Planning Time: 0.108 ms
+ Execution Time: 13.364 ms
+(6 rows)
+
+CREATE INDEX idx_perf_res ON perf_res (slot_id, start_ts, end_ts);
+CREATE INDEX
+ANALYZE perf_res;
+ANALYZE
+EXPLAIN ANALYZE SELECT count(*) FROM perf_res WHERE slot_id = 42 AND start_ts < CURRENT_DATE + TIME '12:00' AND CURRENT_DATE + TIME '09:00' < end_ts;
+                                                                                  QUERY PLAN                                                                                  
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Aggregate  (cost=28.74..28.75 rows=1 width=8) (actual time=0.053..0.054 rows=1 loops=1)
+   ->  Index Only Scan using idx_perf_res on perf_res  (cost=0.43..28.74 rows=1 width=0) (actual time=0.050..0.051 rows=0 loops=1)
+         Index Cond: ((slot_id = 42) AND (start_ts < (CURRENT_DATE + '12:00:00'::time without time zone)) AND (end_ts > (CURRENT_DATE + '09:00:00'::time without time zone)))
+         Heap Fetches: 0
+ Planning Time: 0.196 ms
+ Execution Time: 0.077 ms
+(6 rows)
+
+ROLLBACK;
+ROLLBACK

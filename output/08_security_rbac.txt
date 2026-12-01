@@ -1,0 +1,216 @@
+Pager usage is off.
+DO $$
+DECLARE r TEXT;
+BEGIN
+  FOREACH r IN ARRAY ARRAY['p6_parker','p6_security','p6_facility','p6_admin'] LOOP
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = r) THEN EXECUTE format('CREATE ROLE %I NOLOGIN', r); END IF;
+  END LOOP;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'p6_user_demo')  THEN CREATE ROLE p6_user_demo  LOGIN PASSWORD 'Usr#Demo2026'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'p6_guard_demo') THEN CREATE ROLE p6_guard_demo LOGIN PASSWORD 'Grd#Demo2026'; END IF;
+END $$;
+DO
+GRANT p6_parker TO p6_user_demo;
+psql:08_security_rbac.sql:17: NOTICE:  role "p6_user_demo" has already been granted membership in role "p6_parker" by role "postgres"
+GRANT ROLE
+GRANT p6_security TO p6_guard_demo;
+psql:08_security_rbac.sql:17: NOTICE:  role "p6_guard_demo" has already been granted membership in role "p6_security" by role "postgres"
+GRANT ROLE
+REVOKE ALL ON ALL TABLES IN SCHEMA public FROM PUBLIC;
+REVOKE
+REVOKE ALL ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC;
+REVOKE
+REVOKE ALL ON ALL PROCEDURES IN SCHEMA public FROM PUBLIC;
+REVOKE
+GRANT USAGE ON SCHEMA public TO p6_parker, p6_security, p6_facility, p6_admin;
+GRANT
+GRANT SELECT ON parking_zone, v_current_availability TO p6_parker;
+GRANT
+GRANT SELECT ON reservation TO p6_parker;
+GRANT
+GRANT SELECT (user_id, member_id) ON app_user TO p6_parker;
+GRANT
+GRANT EXECUTE ON PROCEDURE sp_reserve_slot, sp_allocate_slot, sp_pay_violation TO p6_parker;
+GRANT
+GRANT EXECUTE ON FUNCTION fn_slot_free(INT, TIMESTAMP, TIMESTAMP, INT), fn_zone_occupancy(TEXT) TO p6_parker;
+GRANT
+GRANT SELECT ON vehicle, parking_slot, parking_zone, pass, visitor, v_vehicles_inside, v_slot_status TO p6_security;
+GRANT
+GRANT INSERT ON pass, visitor, violation TO p6_security;
+GRANT
+GRANT USAGE ON SEQUENCE pass_pass_id_seq, visitor_visitor_id_seq, violation_violation_id_seq TO p6_security;
+GRANT
+GRANT SELECT (user_id, member_id, full_name, user_type, is_blocked) ON app_user TO p6_security;
+GRANT
+GRANT UPDATE (is_blocked) ON app_user TO p6_security;
+GRANT
+GRANT SELECT ON violation TO p6_security;
+GRANT
+GRANT EXECUTE ON PROCEDURE sp_record_entry, sp_record_exit TO p6_security;
+GRANT
+GRANT SELECT ON ALL TABLES IN SCHEMA public TO p6_facility;
+GRANT
+GRANT UPDATE (status) ON parking_slot TO p6_facility;
+GRANT
+GRANT UPDATE (status) ON reservation TO p6_facility;
+GRANT
+GRANT EXECUTE ON PROCEDURE sp_release_no_shows TO p6_facility;
+GRANT
+REVOKE SELECT ON app_user FROM p6_facility;
+REVOKE
+GRANT SELECT (user_id, user_type) ON app_user TO p6_facility;
+GRANT
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO p6_admin;
+GRANT
+GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO p6_admin;
+GRANT
+GRANT EXECUTE ON ALL PROCEDURES IN SCHEMA public TO p6_admin;
+GRANT
+REVOKE UPDATE, DELETE ON payment, exit_log, entry_log FROM p6_admin;
+REVOKE
+ALTER TABLE reservation ENABLE ROW LEVEL SECURITY;
+ALTER TABLE
+DROP POLICY IF EXISTS pol_own_res ON reservation;
+psql:08_security_rbac.sql:56: NOTICE:  policy "pol_own_res" for relation "reservation" does not exist, skipping
+DROP POLICY
+DROP POLICY IF EXISTS pol_staff_res ON reservation;
+psql:08_security_rbac.sql:57: NOTICE:  policy "pol_staff_res" for relation "reservation" does not exist, skipping
+DROP POLICY
+CREATE POLICY pol_own_res ON reservation FOR SELECT TO p6_parker
+  USING (user_id = (SELECT user_id FROM app_user WHERE member_id = current_setting('app.member_id', true)));
+CREATE POLICY
+CREATE POLICY pol_staff_res ON reservation FOR ALL TO p6_security, p6_facility, p6_admin USING (true) WITH CHECK (true);
+CREATE POLICY
+--- RBAC 1: a parker inserts a reservation directly (skipping allocation rules) -> permission denied
+SET ROLE p6_user_demo;
+SET
+INSERT INTO reservation(user_id, vehicle_id, slot_id, start_ts, end_ts) VALUES (1, 1, 1, now(), now() + interval '1 h');
+psql:08_security_rbac.sql:64: ERROR:  permission denied for table reservation
+RESET ROLE;
+RESET
+--- RBAC 2: RLS – parker S0001 sees only own reservations
+SET ROLE p6_user_demo;
+SET
+SET app.member_id = 'S0001';
+SET
+SELECT count(*) AS my_reservations, count(DISTINCT user_id) AS owners_visible FROM reservation;
+ my_reservations | owners_visible 
+-----------------+----------------
+              10 |              1
+(1 row)
+
+RESET app.member_id;
+RESET
+RESET ROLE;
+RESET
+--- RBAC 3: security guard cannot read payments or phone numbers
+SET ROLE p6_guard_demo;
+SET
+SELECT * FROM payment LIMIT 1;
+psql:08_security_rbac.sql:76: ERROR:  permission denied for table payment
+SELECT phone FROM app_user LIMIT 1;
+psql:08_security_rbac.sql:77: ERROR:  permission denied for table app_user
+SELECT reg_no, slot_code, zone_code FROM v_vehicles_inside LIMIT 3;
+   reg_no   | slot_code | zone_code 
+------------+-----------+-----------
+ KA13VX1426 | STU-036   | Z-STU
+ KA18DH2987 | STU-037   | Z-STU
+ KA29E8819  | STU-038   | Z-STU
+(3 rows)
+
+RESET ROLE;
+RESET
+--- RBAC 4: even the admin cannot rewrite gate logs
+SET ROLE p6_admin;
+SET
+UPDATE exit_log SET fee = 0 WHERE exit_id = 1;
+psql:08_security_rbac.sql:83: ERROR:  permission denied for table exit_log
+RESET ROLE;
+RESET
+--- Privilege matrix
+SELECT grantee, table_name, string_agg(DISTINCT privilege_type, ',') AS privileges
+FROM information_schema.role_table_grants WHERE grantee LIKE 'p6_%' GROUP BY grantee, table_name ORDER BY grantee, table_name;
+   grantee   |       table_name       |         privileges          
+-------------+------------------------+-----------------------------
+ p6_admin    | app_user               | DELETE,INSERT,SELECT,UPDATE
+ p6_admin    | entry_log              | INSERT,SELECT
+ p6_admin    | exit_log               | INSERT,SELECT
+ p6_admin    | parking_slot           | DELETE,INSERT,SELECT,UPDATE
+ p6_admin    | parking_zone           | DELETE,INSERT,SELECT,UPDATE
+ p6_admin    | pass                   | DELETE,INSERT,SELECT,UPDATE
+ p6_admin    | payment                | INSERT,SELECT
+ p6_admin    | reservation            | DELETE,INSERT,SELECT,UPDATE
+ p6_admin    | v_current_availability | DELETE,INSERT,SELECT,UPDATE
+ p6_admin    | v_parking_sessions     | DELETE,INSERT,SELECT,UPDATE
+ p6_admin    | v_slot_status          | DELETE,INSERT,SELECT,UPDATE
+ p6_admin    | v_unpaid_violations    | DELETE,INSERT,SELECT,UPDATE
+ p6_admin    | v_vehicles_inside      | DELETE,INSERT,SELECT,UPDATE
+ p6_admin    | vehicle                | DELETE,INSERT,SELECT,UPDATE
+ p6_admin    | violation              | DELETE,INSERT,SELECT,UPDATE
+ p6_admin    | visitor                | DELETE,INSERT,SELECT,UPDATE
+ p6_admin    | zone_permission        | DELETE,INSERT,SELECT,UPDATE
+ p6_facility | entry_log              | SELECT
+ p6_facility | exit_log               | SELECT
+ p6_facility | parking_slot           | SELECT
+ p6_facility | parking_zone           | SELECT
+ p6_facility | pass                   | SELECT
+ p6_facility | payment                | SELECT
+ p6_facility | reservation            | SELECT
+ p6_facility | v_current_availability | SELECT
+ p6_facility | v_parking_sessions     | SELECT
+ p6_facility | v_slot_status          | SELECT
+ p6_facility | v_unpaid_violations    | SELECT
+ p6_facility | v_vehicles_inside      | SELECT
+ p6_facility | vehicle                | SELECT
+ p6_facility | violation              | SELECT
+ p6_facility | visitor                | SELECT
+ p6_facility | zone_permission        | SELECT
+ p6_parker   | parking_zone           | SELECT
+ p6_parker   | reservation            | SELECT
+ p6_parker   | v_current_availability | SELECT
+ p6_security | parking_slot           | SELECT
+ p6_security | parking_zone           | SELECT
+ p6_security | pass                   | INSERT,SELECT
+ p6_security | v_slot_status          | SELECT
+ p6_security | v_vehicles_inside      | SELECT
+ p6_security | vehicle                | SELECT
+ p6_security | violation              | INSERT,SELECT
+ p6_security | visitor                | INSERT,SELECT
+(44 rows)
+
+CREATE OR REPLACE FUNCTION fn_find_vehicle_unsafe(p_reg TEXT)
+RETURNS TABLE (reg_no VARCHAR, owner VARCHAR, phone VARCHAR) LANGUAGE plpgsql AS $$
+BEGIN
+  RETURN QUERY EXECUTE 'SELECT v.reg_no, u.full_name, u.phone FROM vehicle v JOIN app_user u ON u.user_id = v.owner_user_id
+                        WHERE v.reg_no = ''' || upper(p_reg) || '''';
+END $$;
+CREATE FUNCTION
+CREATE OR REPLACE FUNCTION fn_find_vehicle_safe(p_reg TEXT)
+RETURNS TABLE (reg_no VARCHAR, owner VARCHAR, phone VARCHAR) LANGUAGE plpgsql AS $$
+BEGIN
+  RETURN QUERY EXECUTE 'SELECT v.reg_no, u.full_name, u.phone FROM vehicle v JOIN app_user u ON u.user_id = v.owner_user_id
+                        WHERE v.reg_no = $1' USING upper(p_reg);
+END $$;
+CREATE FUNCTION
+REVOKE ALL ON FUNCTION fn_find_vehicle_unsafe(TEXT) FROM PUBLIC;
+REVOKE
+--- the guard looks up one plate
+SELECT * FROM fn_find_vehicle_safe((SELECT reg_no FROM vehicle WHERE owner_user_id IS NOT NULL ORDER BY vehicle_id LIMIT 1));
+   reg_no   |    owner     |   phone    
+------------+--------------+------------
+ KA13VX1426 | Tanish Ghosh | 9060559582
+(1 row)
+
+--- tautology payload on the UNSAFE function dumps every owner and phone number
+SELECT count(*) AS leaked_rows FROM fn_find_vehicle_unsafe($$X' OR 'A'='A$$);
+ leaked_rows 
+-------------
+         175
+(1 row)
+
+--- same payload on the SAFE function -> 0 rows
+SELECT count(*) AS rows FROM fn_find_vehicle_safe($$X' OR 'A'='A$$);
+ rows 
+------
+    0
+(1 row)
+

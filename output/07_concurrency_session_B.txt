@@ -1,0 +1,92 @@
+Pager usage is off.
+SELECT u.member_id AS ub, v.reg_no AS cb FROM app_user u JOIN vehicle v ON v.owner_user_id = u.user_id
+ WHERE u.user_type = 'EMPLOYEE' AND NOT u.is_blocked AND NOT u.is_disabled_badge AND v.vehicle_type = 'CAR' ORDER BY u.user_id OFFSET 5 LIMIT 1 
+SELECT u.member_id AS ub2, v.reg_no AS cb2 FROM app_user u JOIN vehicle v ON v.owner_user_id = u.user_id
+ WHERE u.user_type = 'EMPLOYEE' AND NOT u.is_blocked AND NOT u.is_disabled_badge AND v.vehicle_type = 'CAR' ORDER BY u.user_id OFFSET 7 LIMIT 1 
+SELECT u.member_id AS ub3, v.reg_no AS cb3 FROM app_user u JOIN vehicle v ON v.owner_user_id = u.user_id
+ WHERE u.user_type = 'EMPLOYEE' AND NOT u.is_blocked AND NOT u.is_disabled_badge AND v.vehicle_type = 'CAR' ORDER BY u.user_id OFFSET 9 LIMIT 1 
+==== PART 1 ====
+BEGIN;
+BEGIN
+SELECT clock_timestamp() AS b_started;
+            b_started             
+----------------------------------
+ 2026-12-01 01:45:49.093419+05:30
+(1 row)
+
+CALL sp_allocate_slot('E0099', 'AP21CK8734', (CURRENT_DATE + 9) + TIME '09:00', (CURRENT_DATE + 9) + TIME '17:00', 'STAFF', NULL, NULL);
+ p_slot_code | p_reservation_id 
+-------------+------------------
+ B1-002      |             1576
+(1 row)
+
+SELECT clock_timestamp() AS b_allocated_at;
+          b_allocated_at          
+----------------------------------
+ 2026-12-01 01:45:49.098617+05:30
+(1 row)
+
+COMMIT;
+COMMIT
+==== PART 2 ====
+SELECT pg_sleep(2.5);
+ pg_sleep 
+----------
+ 
+(1 row)
+
+BEGIN;
+BEGIN
+SELECT clock_timestamp() AS b_waiting_since;
+         b_waiting_since          
+----------------------------------
+ 2026-12-01 01:45:51.602688+05:30
+(1 row)
+
+CALL sp_reserve_slot('E0101', 'KA19JB3065', 'B1-020', (CURRENT_DATE + 9) + TIME '12:00', (CURRENT_DATE + 9) + TIME '16:00', NULL);
+psql:07_concurrency_session_B.sql:26: ERROR:  RESERVATION_CONFLICT: slot B1-020 is taken between 2026-12-10 12:00:00 and 2026-12-10 16:00:00
+CONTEXT:  PL/pgSQL function trg_fn_reservation_validate() line 23 at RAISE
+SQL statement "INSERT INTO reservation(user_id, vehicle_id, slot_id, start_ts, end_ts) VALUES (v_user, v_veh, v_slot, p_start, p_end)
+    RETURNING reservation_id"
+PL/pgSQL function sp_reserve_slot(text,text,text,timestamp without time zone,timestamp without time zone,integer) line 11 at SQL statement
+ROLLBACK;
+ROLLBACK
+SELECT clock_timestamp() AS b_done;
+              b_done              
+----------------------------------
+ 2026-12-01 01:45:54.102199+05:30
+(1 row)
+
+==== PART 3 ====
+SELECT pg_sleep(1);
+ pg_sleep 
+----------
+ 
+(1 row)
+
+BEGIN;
+BEGIN
+CALL sp_allocate_slot('E0103', 'KA12KY4831', (CURRENT_DATE + 9) + TIME '18:00', (CURRENT_DATE + 9) + TIME '22:00', 'STAFF', NULL, NULL);
+ p_slot_code | p_reservation_id 
+-------------+------------------
+ B1-002      |             1580
+(1 row)
+
+ROLLBACK;
+ROLLBACK
+SELECT pg_sleep(2);
+ pg_sleep 
+----------
+ 
+(1 row)
+
+BEGIN;
+BEGIN
+CALL sp_allocate_slot('E0103', 'KA12KY4831', (CURRENT_DATE + 9) + TIME '18:00', (CURRENT_DATE + 9) + TIME '22:00', 'STAFF', NULL, NULL);
+ p_slot_code | p_reservation_id 
+-------------+------------------
+ B1-001      |             1581
+(1 row)
+
+COMMIT;
+COMMIT

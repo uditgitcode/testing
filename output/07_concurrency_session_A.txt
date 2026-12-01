@@ -1,0 +1,93 @@
+Pager usage is off.
+DELETE FROM reservation WHERE start_ts::date = CURRENT_DATE + 9;
+DELETE 0
+SELECT u.member_id AS ua, v.reg_no AS ca FROM app_user u JOIN vehicle v ON v.owner_user_id = u.user_id
+ WHERE u.user_type = 'EMPLOYEE' AND NOT u.is_blocked AND NOT u.is_disabled_badge AND v.vehicle_type = 'CAR' ORDER BY u.user_id OFFSET 4 LIMIT 1 
+SELECT u.member_id AS ua2, v.reg_no AS ca2 FROM app_user u JOIN vehicle v ON v.owner_user_id = u.user_id
+ WHERE u.user_type = 'EMPLOYEE' AND NOT u.is_blocked AND NOT u.is_disabled_badge AND v.vehicle_type = 'CAR' ORDER BY u.user_id OFFSET 6 LIMIT 1 
+SELECT u.member_id AS ua3, v.reg_no AS ca3 FROM app_user u JOIN vehicle v ON v.owner_user_id = u.user_id
+ WHERE u.user_type = 'EMPLOYEE' AND NOT u.is_blocked AND NOT u.is_disabled_badge AND v.vehicle_type = 'CAR' ORDER BY u.user_id OFFSET 8 LIMIT 1 
+==== PART 1: dynamic allocation with FOR UPDATE SKIP LOCKED ====
+BEGIN;
+BEGIN
+CALL sp_allocate_slot('E0097', 'KA23N7452', (CURRENT_DATE + 9) + TIME '09:00', (CURRENT_DATE + 9) + TIME '17:00', 'STAFF', NULL, NULL);
+ p_slot_code | p_reservation_id 
+-------------+------------------
+ B1-001      |             1575
+(1 row)
+
+SELECT clock_timestamp() AS a_allocated_at;
+         a_allocated_at          
+---------------------------------
+ 2026-12-01 01:45:48.09022+05:30
+(1 row)
+
+SELECT pg_sleep(3);
+ pg_sleep 
+----------
+ 
+(1 row)
+
+COMMIT;
+COMMIT
+==== PART 2: same named slot B1-020 ====
+BEGIN;
+BEGIN
+CALL sp_reserve_slot('E0100', 'KA19N3491', 'B1-020', (CURRENT_DATE + 9) + TIME '10:00', (CURRENT_DATE + 9) + TIME '14:00', NULL);
+ p_reservation_id 
+------------------
+             1577
+(1 row)
+
+SELECT pg_sleep(3);
+ pg_sleep 
+----------
+ 
+(1 row)
+
+COMMIT;
+COMMIT
+==== PART 3: allocation followed by a failure -> ROLLBACK frees the slot ====
+BEGIN;
+BEGIN
+CALL sp_allocate_slot('E0102', 'TN28Z1870', (CURRENT_DATE + 9) + TIME '18:00', (CURRENT_DATE + 9) + TIME '22:00', 'STAFF', NULL, NULL);
+ p_slot_code | p_reservation_id 
+-------------+------------------
+ B1-001      |             1579
+(1 row)
+
+SELECT s.slot_code AS a_held_slot FROM reservation r JOIN parking_slot s USING (slot_id) JOIN vehicle v USING (vehicle_id)
+ WHERE v.reg_no = 'TN28Z1870' AND r.start_ts::date = CURRENT_DATE + 9;
+ a_held_slot 
+-------------
+ B1-001
+(1 row)
+
+SELECT pg_sleep(2);
+ pg_sleep 
+----------
+ 
+(1 row)
+
+SELECT 1 / 0 AS simulated_failure;
+psql:07_concurrency_session_A.sql:43: ERROR:  division by zero
+ROLLBACK;
+ROLLBACK
+A: rolled back – the slot A held is free again
+SELECT pg_sleep(3);
+ pg_sleep 
+----------
+ 
+(1 row)
+
+SELECT u.member_id, s.slot_code, r.start_ts::time AS from_t, r.end_ts::time AS to_t
+FROM reservation r JOIN app_user u USING (user_id) JOIN parking_slot s USING (slot_id)
+WHERE r.start_ts::date = CURRENT_DATE + 9 ORDER BY r.start_ts, s.slot_code;
+ member_id | slot_code |  from_t  |   to_t   
+-----------+-----------+----------+----------
+ E0097     | B1-001    | 09:00:00 | 17:00:00
+ E0099     | B1-002    | 09:00:00 | 17:00:00
+ E0100     | B1-020    | 10:00:00 | 14:00:00
+ E0103     | B1-001    | 18:00:00 | 22:00:00
+(4 rows)
+

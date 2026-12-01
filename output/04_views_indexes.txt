@@ -1,0 +1,22 @@
+---- EXPLAIN before index: is slot 20 free tomorrow 09:00-12:00? ----
+ QUERY PLAN 
+------------
+ Result
+(1 row)
+
+                                                                                                                   QUERY PLAN                                                                                                                    
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Seq Scan on reservation
+   Filter: ((slot_id = 20) AND ((status)::text = ANY ('{BOOKED,ACTIVE,COMPLETED}'::text[])) AND (start_ts < ((CURRENT_DATE + 1) + '12:00:00'::time without time zone)) AND (((CURRENT_DATE + 1) + '09:00:00'::time without time zone) < end_ts))
+(2 rows)
+
+---- EXPLAIN after index ----
+                                                                                        QUERY PLAN                                                                                        
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Bitmap Heap Scan on reservation
+   Recheck Cond: ((slot_id = 20) AND (start_ts < ((CURRENT_DATE + 1) + '12:00:00'::time without time zone)) AND ((status)::text = ANY ('{BOOKED,ACTIVE,COMPLETED}'::text[])))
+   Filter: (((CURRENT_DATE + 1) + '09:00:00'::time without time zone) < end_ts)
+   ->  Bitmap Index Scan on idx_res_slot_time
+         Index Cond: ((slot_id = 20) AND (start_ts < ((CURRENT_DATE + 1) + '12:00:00'::time without time zone)) AND (end_ts > ((CURRENT_DATE + 1) + '09:00:00'::time without time zone)))
+(5 rows)
+

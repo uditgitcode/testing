@@ -1,0 +1,249 @@
+Pager usage is off.
+BEGIN;
+BEGIN
+CREATE TEMP TABLE demo_entries AS SELECT entry_id FROM entry_log WHERE entry_ts::date = CURRENT_DATE + 8;
+SELECT 0
+DELETE FROM payment   WHERE violation_id IN (SELECT violation_id FROM violation WHERE entry_id IN (SELECT entry_id FROM demo_entries));
+DELETE 0
+DELETE FROM violation WHERE entry_id IN (SELECT entry_id FROM demo_entries);
+DELETE 0
+DELETE FROM payment   WHERE exit_id IN (SELECT exit_id FROM exit_log WHERE entry_id IN (SELECT entry_id FROM demo_entries));
+DELETE 0
+DELETE FROM exit_log  WHERE entry_id IN (SELECT entry_id FROM demo_entries);
+DELETE 0
+DELETE FROM entry_log WHERE entry_id IN (SELECT entry_id FROM demo_entries);
+DELETE 0
+DELETE FROM reservation WHERE start_ts::date = CURRENT_DATE + 8;
+DELETE 0
+DELETE FROM pass WHERE pass_code LIKE 'DEMO%';
+DELETE 0
+UPDATE parking_slot SET status = 'ACTIVE' WHERE slot_code = 'B1-010';
+UPDATE 1
+UPDATE app_user u SET is_blocked = (SELECT count(*) >= 3 FROM violation vi JOIN vehicle v USING (vehicle_id) WHERE v.owner_user_id = u.user_id AND vi.status = 'UNPAID');
+UPDATE 160
+DROP TABLE demo_entries;
+DROP TABLE
+COMMIT;
+COMMIT
+SELECT u.member_id AS e1, v.reg_no AS c1 FROM app_user u JOIN vehicle v ON v.owner_user_id = u.user_id
+ WHERE u.user_type = 'EMPLOYEE' AND NOT u.is_blocked AND NOT u.is_disabled_badge AND v.vehicle_type = 'CAR' ORDER BY u.user_id LIMIT 1 
+SELECT u.member_id AS e2, v.reg_no AS c2 FROM app_user u JOIN vehicle v ON v.owner_user_id = u.user_id
+ WHERE u.user_type = 'EMPLOYEE' AND NOT u.is_blocked AND NOT u.is_disabled_badge AND v.vehicle_type = 'CAR' ORDER BY u.user_id OFFSET 1 LIMIT 1 
+SELECT u.member_id AS e3, v.reg_no AS c3 FROM app_user u JOIN vehicle v ON v.owner_user_id = u.user_id
+ WHERE u.user_type = 'EMPLOYEE' AND NOT u.is_blocked AND NOT u.is_disabled_badge AND v.vehicle_type = 'CAR' ORDER BY u.user_id OFFSET 2 LIMIT 1 
+SELECT u.member_id AS e4, v.reg_no AS c4 FROM app_user u JOIN vehicle v ON v.owner_user_id = u.user_id
+ WHERE u.user_type = 'EMPLOYEE' AND NOT u.is_blocked AND NOT u.is_disabled_badge AND v.vehicle_type = 'CAR' ORDER BY u.user_id OFFSET 3 LIMIT 1 
+#### T1  Reserve named slot B1-005 09:00-17:00 for employee 1 (COMMIT)
+BEGIN;
+BEGIN
+CALL sp_reserve_slot('E0092', 'TN03A8262', 'B1-005', (CURRENT_DATE + 8) + TIME '09:00', (CURRENT_DATE + 8) + TIME '17:00', NULL);
+ p_reservation_id 
+------------------
+             1568
+(1 row)
+
+COMMIT;
+COMMIT
+#### T2  Employee 2 asks for the same slot 10:00-12:00 -> RESERVATION_CONFLICT -> ROLLBACK
+BEGIN;
+BEGIN
+CALL sp_reserve_slot('E0093', 'KA15U6666', 'B1-005', (CURRENT_DATE + 8) + TIME '10:00', (CURRENT_DATE + 8) + TIME '12:00', NULL);
+psql:06_transactions.sql:43: ERROR:  RESERVATION_CONFLICT: slot B1-005 is taken between 2026-12-09 10:00:00 and 2026-12-09 12:00:00
+CONTEXT:  PL/pgSQL function trg_fn_reservation_validate() line 23 at RAISE
+SQL statement "INSERT INTO reservation(user_id, vehicle_id, slot_id, start_ts, end_ts) VALUES (v_user, v_veh, v_slot, p_start, p_end)
+    RETURNING reservation_id"
+PL/pgSQL function sp_reserve_slot(text,text,text,timestamp without time zone,timestamp without time zone,integer) line 11 at SQL statement
+ROLLBACK;
+ROLLBACK
+#### T3  DYNAMIC ALLOCATION: three employees, same window, staff zone preferred -> three DIFFERENT slots (COMMIT)
+BEGIN;
+BEGIN
+CALL sp_allocate_slot('E0093', 'KA15U6666', (CURRENT_DATE + 8) + TIME '09:00', (CURRENT_DATE + 8) + TIME '17:00', 'STAFF', NULL, NULL);
+ p_slot_code | p_reservation_id 
+-------------+------------------
+ B1-001      |             1570
+(1 row)
+
+CALL sp_allocate_slot('E0094', 'MH33KF0721', (CURRENT_DATE + 8) + TIME '09:00', (CURRENT_DATE + 8) + TIME '17:00', 'STAFF', NULL, NULL);
+ p_slot_code | p_reservation_id 
+-------------+------------------
+ B1-002      |             1571
+(1 row)
+
+CALL sp_allocate_slot('E0096', 'KA52ZZ5113', (CURRENT_DATE + 8) + TIME '09:00', (CURRENT_DATE + 8) + TIME '17:00', 'STAFF', NULL, NULL);
+ p_slot_code | p_reservation_id 
+-------------+------------------
+ B1-003      |             1572
+(1 row)
+
+COMMIT;
+COMMIT
+SELECT u.member_id, s.slot_code, r.start_ts, r.end_ts, r.status FROM reservation r JOIN app_user u USING (user_id) JOIN parking_slot s USING (slot_id)
+WHERE r.start_ts::date = (CURRENT_DATE + 8) ORDER BY s.slot_code;
+ member_id | slot_code |      start_ts       |       end_ts        | status 
+-----------+-----------+---------------------+---------------------+--------
+ E0093     | B1-001    | 2026-12-09 09:00:00 | 2026-12-09 17:00:00 | BOOKED
+ E0094     | B1-002    | 2026-12-09 09:00:00 | 2026-12-09 17:00:00 | BOOKED
+ E0096     | B1-003    | 2026-12-09 09:00:00 | 2026-12-09 17:00:00 | BOOKED
+ E0092     | B1-005    | 2026-12-09 09:00:00 | 2026-12-09 17:00:00 | BOOKED
+(4 rows)
+
+#### T4  Gate entry 09:05 -> exit 18:10 (1 h 10 min after the reservation ended) -> automatic OVERSTAY violation (COMMIT)
+BEGIN;
+BEGIN
+CALL sp_record_entry('TN03A8262', 'G1', ((CURRENT_DATE + 8) + TIME '09:05')::timestamp, NULL);
+ p_slot_code 
+-------------
+ B1-005
+(1 row)
+
+CALL sp_record_exit('TN03A8262', 'G2', ((CURRENT_DATE + 8) + TIME '18:10')::timestamp, NULL);
+ p_fee 
+-------
+  0.00
+(1 row)
+
+COMMIT;
+COMMIT
+SELECT r.status AS reservation_status, e.is_open, x.exit_ts, vi.violation_type, vi.fine, vi.status
+FROM reservation r JOIN entry_log e USING (reservation_id) JOIN exit_log x USING (entry_id) LEFT JOIN violation vi ON vi.entry_id = e.entry_id
+JOIN vehicle v ON v.vehicle_id = e.vehicle_id WHERE v.reg_no = 'TN03A8262' AND r.start_ts::date = (CURRENT_DATE + 8);
+ reservation_status | is_open |       exit_ts       | violation_type |  fine  | status 
+--------------------+---------+---------------------+----------------+--------+--------
+ COMPLETED          | f       | 2026-12-09 18:10:00 | OVERSTAY       | 200.00 | UNPAID
+(1 row)
+
+#### T5  FAILURE CASE: the same car is entered twice (gate glitch) -> rejected (already inside with an ACTIVE reservation; uq_vehicle_inside is the last guard) -> ROLLBACK
+BEGIN;
+BEGIN
+CALL sp_record_entry('KA15U6666', 'G1', ((CURRENT_DATE + 8) + TIME '09:00')::timestamp, NULL);
+ p_slot_code 
+-------------
+ B1-001
+(1 row)
+
+CALL sp_record_entry('KA15U6666', 'G3', ((CURRENT_DATE + 8) + TIME '09:02')::timestamp, NULL);
+psql:06_transactions.sql:73: ERROR:  Vehicle KA15U6666 already has a reservation in that window
+CONTEXT:  PL/pgSQL function trg_fn_reservation_validate() line 27 at RAISE
+SQL statement "INSERT INTO reservation(user_id, vehicle_id, slot_id, start_ts, end_ts)
+    VALUES (v_user.user_id, v_veh.vehicle_id, v_slot.slot_id, p_start, p_end) RETURNING reservation_id"
+PL/pgSQL function sp_allocate_slot(text,text,timestamp without time zone,timestamp without time zone,text,text,integer) line 26 at SQL statement
+SQL statement "CALL sp_allocate_slot(v_member, p_reg_no, p_at, p_at + INTERVAL '4 hours', NULL, p_slot_code, v_rid)"
+PL/pgSQL function sp_record_entry(text,text,timestamp without time zone,text) line 25 at CALL
+ROLLBACK;
+ROLLBACK
+SELECT count(*) AS c2_entries_saved FROM entry_log e JOIN vehicle v USING (vehicle_id) WHERE v.reg_no = 'KA15U6666' AND e.entry_ts::date = (CURRENT_DATE + 8);
+ c2_entries_saved 
+------------------
+                0
+(1 row)
+
+#### T6  SAVEPOINT – visitor: pass issued, too-early entry fails, retry inside the window succeeds (COMMIT)
+SELECT v.reg_no AS vv, v.vehicle_id AS vvid, vi.visitor_id AS vis FROM vehicle v JOIN visitor vi ON vi.visitor_id = v.visitor_id
+ WHERE v.vehicle_type = 'CAR' ORDER BY v.vehicle_id LIMIT 1 
+SELECT user_id AS guard FROM app_user WHERE user_type = 'SECURITY' LIMIT 1 
+BEGIN;
+BEGIN
+INSERT INTO pass(pass_code, visitor_id, vehicle_id, zone_id, valid_from, valid_to, issued_by)
+SELECT 'DEMO-P1', 2, 177, zone_id, (CURRENT_DATE + 8) + TIME '11:00', (CURRENT_DATE + 8) + TIME '14:00', 158 FROM parking_zone WHERE zone_code = 'Z-VIS';
+INSERT 0 1
+SAVEPOINT pass_issued;
+SAVEPOINT
+CALL sp_record_entry('TN08XS1280', 'G3', ((CURRENT_DATE + 8) + TIME '10:15')::timestamp, NULL);
+psql:06_transactions.sql:87: ERROR:  ACCESS_DENIED: no valid pass for visitor vehicle TN08XS1280
+CONTEXT:  PL/pgSQL function sp_record_entry(text,text,timestamp without time zone,text) line 17 at RAISE
+ROLLBACK TO SAVEPOINT pass_issued;
+ROLLBACK
+CALL sp_record_entry('TN08XS1280', 'G3', ((CURRENT_DATE + 8) + TIME '11:05')::timestamp, NULL);
+ p_slot_code 
+-------------
+ VIS-001
+(1 row)
+
+CALL sp_record_exit('TN08XS1280', 'G3', ((CURRENT_DATE + 8) + TIME '13:20')::timestamp, NULL);
+ p_fee 
+-------
+ 90.00
+(1 row)
+
+COMMIT;
+COMMIT
+SELECT p.pass_code, p.status, x.fee FROM pass p JOIN entry_log e USING (pass_id) JOIN exit_log x USING (entry_id) WHERE p.pass_code = 'DEMO-P1';
+ pass_code | status |  fee  
+-----------+--------+-------
+ DEMO-P1   | USED   | 90.00
+(1 row)
+
+#### T7  Repeated violations BLOCK the user; paying one UNBLOCKS (inspect, then ROLLBACK)
+BEGIN;
+BEGIN
+INSERT INTO violation(vehicle_id, violation_type, detected_at, fine)
+SELECT v.vehicle_id, t, now(), 500 FROM vehicle v, unnest(ARRAY['NO_PERMIT','BLOCKING']) t WHERE v.reg_no = 'TN03A8262';
+INSERT 0 2
+SELECT member_id, is_blocked FROM app_user WHERE member_id = 'E0092';
+ member_id | is_blocked 
+-----------+------------
+ E0092     | t
+(1 row)
+
+CALL sp_allocate_slot('E0092', 'TN03A8262', (CURRENT_DATE + 8) + TIME '19:00', (CURRENT_DATE + 8) + TIME '21:00', NULL, NULL, NULL);
+psql:06_transactions.sql:101: ERROR:  USER_BLOCKED: E0092 has unpaid violations
+CONTEXT:  PL/pgSQL function sp_allocate_slot(text,text,timestamp without time zone,timestamp without time zone,text,text,integer) line 7 at RAISE
+ROLLBACK;
+ROLLBACK
+BEGIN;
+BEGIN
+INSERT INTO violation(vehicle_id, violation_type, detected_at, fine)
+SELECT v.vehicle_id, t, now(), 500 FROM vehicle v, unnest(ARRAY['NO_PERMIT','BLOCKING']) t WHERE v.reg_no = 'TN03A8262';
+INSERT 0 2
+SELECT violation_id AS vpay FROM violation vi JOIN vehicle v USING (vehicle_id) WHERE v.reg_no = 'TN03A8262' AND vi.status = 'UNPAID' ORDER BY violation_id DESC LIMIT 1 
+CALL sp_pay_violation(169, 'UPI');
+CALL
+SELECT member_id, is_blocked FROM app_user WHERE member_id = 'E0092';
+ member_id | is_blocked 
+-----------+------------
+ E0092     | f
+(1 row)
+
+ROLLBACK;
+ROLLBACK
+#### T8  Cursor job: reservations not used 30 min after start become NO_SHOW (simulated clock, ROLLBACK)
+BEGIN;
+BEGIN
+CALL sp_release_no_shows(((CURRENT_DATE + 8) + TIME '10:00')::timestamp, NULL);
+ p_released 
+------------
+        158
+(1 row)
+
+SELECT u.member_id, s.slot_code, r.status FROM reservation r JOIN app_user u USING (user_id) JOIN parking_slot s USING (slot_id)
+WHERE r.start_ts::date = (CURRENT_DATE + 8) ORDER BY s.slot_code;
+ member_id | slot_code |  status   
+-----------+-----------+-----------
+ E0093     | B1-001    | NO_SHOW
+ E0094     | B1-002    | NO_SHOW
+ E0096     | B1-003    | NO_SHOW
+ E0092     | B1-005    | COMPLETED
+(4 rows)
+
+ROLLBACK;
+ROLLBACK
+#### T9  Slot B1-010 taken out of service -> its future BOOKED reservations are cancelled by trigger (ROLLBACK)
+BEGIN;
+BEGIN
+CALL sp_reserve_slot('E0096', 'KA52ZZ5113', 'B1-010', (CURRENT_DATE + 8) + TIME '18:00', (CURRENT_DATE + 8) + TIME '20:00', NULL);
+ p_reservation_id 
+------------------
+             1574
+(1 row)
+
+UPDATE parking_slot SET status = 'BLOCKED' WHERE slot_code = 'B1-010';
+UPDATE 1
+SELECT s.slot_code, r.start_ts, r.status FROM reservation r JOIN parking_slot s USING (slot_id) WHERE s.slot_code = 'B1-010' AND r.start_ts::date = (CURRENT_DATE + 8);
+ slot_code |      start_ts       |  status   
+-----------+---------------------+-----------
+ B1-010    | 2026-12-09 18:00:00 | CANCELLED
+(1 row)
+
+ROLLBACK;
+ROLLBACK
